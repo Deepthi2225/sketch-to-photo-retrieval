@@ -1,0 +1,11 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+nul
+streamlit.log
+training_log*.txt
+evaluation_results.json
+cmc_curve.png
+rank_distribution.png

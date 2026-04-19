@@ -1,0 +1,39 @@
+# LC3-GradCAM — Forensic Sketch-to-Photo Retrieval
+# Python 3.10 or 3.11 recommended (3.12+ not tested)
+#
+# ── Step 1: Install PyTorch FIRST (pick one) ───────────────────────────────
+#
+#   GPU (CUDA 12.4):
+#     pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+#
+#   GPU (CUDA 11.8):
+#     pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+#
+#   CPU only:
+#     pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#
+# ── Step 2: Install remaining dependencies ─────────────────────────────────
+#     pip install -r requirements.txt
+# ───────────────────────────────────────────────────────────────────────────
+
+# CLIP Backbone
+open-clip-torch==3.3.0
+
+# Face detection & landmarks
+facenet-pytorch==2.5.3
+
+# Web app
+streamlit>=1.31.0
+
+# Image processing
+opencv-python>=4.9.0
+Pillow>=10.0.0
+
+# Scientific computing
+numpy>=1.26.0
+scipy>=1.12.0
+matplotlib>=3.8.0
+
+# Utilities
+tqdm>=4.66.0
+requests>=2.31.0

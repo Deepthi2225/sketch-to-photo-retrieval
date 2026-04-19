@@ -1,0 +1,9 @@
+Dataset: CUFS
+Seed: 42
+Train ratio: 0.6
+Test ratio: 0.3
+Display ratio: 0.1
+Total pairs: 606
+Train pairs: 363
+Test pairs: 181
+Display pairs: 62
