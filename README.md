@@ -1,10 +1,18 @@
 <p align="center">
-  <img src="project-icon.png" width="140" alt="A sketch card matched with a photo card that has a heatmap glow">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logo-dark.svg">
+    <img src="logo-light.svg" width="720" alt="Sketchy Evidence: explainable forensic sketch-to-photo retrieval">
+  </picture>
 </p>
 
-# LC3-GradCAM: Explainable Forensic Sketch-to-Photo Retrieval
+<p align="center"><i>A sketch goes in. Evidence comes out.</i></p>
 
-Given a hand-drawn face sketch, this project finds the matching photo in a gallery and shows **which facial regions supported the match**.
+<p align="center">
+  Finds the photo that matches a hand-drawn face sketch,<br>
+  and shows <b>which facial regions supported the match</b>.
+</p>
+
+---
 
 - **Model:** pseudo-Siamese network on CLIP ViT-B/16
 - **Result:** 93.92% Recall@1 on the CUFS test set (170 of 181 sketches)
