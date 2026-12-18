@@ -1,478 +1,238 @@
-# LC3-GradCAM: Forensic Sketch-to-Photo Retrieval with Explainability
+<p align="center">
+  <img src="project-icon.png" width="140" alt="A sketch card matched with a photo card that has a heatmap glow">
+</p>
 
-> Landmark-Constrained Contrastive Cross-Modal Grad-CAM
+# LC3-GradCAM: Explainable Forensic Sketch-to-Photo Retrieval
 
----
+Given a hand-drawn face sketch, this project finds the matching photo in a gallery and shows **which facial regions supported the match**.
 
-## Table of Contents
+- **Model:** pseudo-Siamese network on CLIP ViT-B/16
+- **Result:** 93.92% Recall@1 on the CUFS test set (170 of 181 sketches)
+- **Explanations:** LC3-GradCAM (Landmark-Constrained Contrastive Cross-Modal Grad-CAM)
+- **Demo:** Streamlit app
 
-1. [Problem Statement](#1-problem-statement)
-2. [System Architecture](#2-system-architecture)
-3. [Training Strategy](#3-training-strategy)
-4. [Datasets](#4-datasets)
-5. [LC3-GradCAM — Core Contribution](#5-lc3-gradcam--core-contribution)
-6. [Evaluation Results](#6-evaluation-results)
-7. [File Structure](#7-file-structure)
-8. [Key Design Decisions](#8-key-design-decisions)
-9. [How to Run](#9-how-to-run)
-10. [Summary Statement](#10-summary-statement)
+## Contents
 
----
+1. [The problem](#the-problem)
+2. [Results](#results)
+3. [How retrieval works](#how-retrieval-works)
+4. [How the explanations work](#how-the-explanations-work)
+5. [Training](#training)
+6. [Data](#data)
+7. [Setup](#setup)
+8. [Project structure](#project-structure)
+9. [Limitations and next steps](#limitations-and-next-steps)
 
-## 1. Problem Statement
+## The problem
 
-Forensic sketch-to-photo retrieval is the task of finding a matching mugshot photo
-from a gallery given a hand-drawn forensic sketch of a suspect.
-This is a **cross-modal retrieval problem** — sketches and photos are fundamentally
-different in style, texture, and modality.
+A sketch and a photo of the same person look very different in texture, colour and style. This makes matching them a **cross-modal retrieval** problem.
 
-**The core challenge:** Deep learning models that solve this are black boxes.
-In a forensic/law-enforcement context, a system cannot simply say "this is the match"
-— it must justify *why*. Which facial features (nose shape, jawline, eye spacing)
-drove the decision?
+Accuracy alone is not enough for forensic use. An investigator also needs to know why the system suggested a photo, so this project explains each match by facial region.
 
-**What this project solves:**
-1. Accurate cross-modal retrieval (sketch to photo)
-2. Explainability: which facial features in the sketch correspond to which regions
-   in the matched photo, and by how much
+## Results
 
----
+CUFS test set, 181 sketch-photo pairs, best checkpoint (epoch 15):
 
-## 2. System Architecture
+| Metric | Score |
+| --- | --- |
+| Recall@1 | 93.92% (170 / 181) |
+| Recall@5 | 100% |
+| Recall@10 | 100% |
+| MRR | 0.9655 |
+| Mean rank | 1.09 |
+| Worst rank | 4 |
 
-### 2.1 Retrieval Model — CLIPSiameseNet (Final Model)
+The correct photo was always in the top 4.
 
-The final model is a **pseudo-siamese network** built on CLIP ViT-B/32.
-
-```
-Input Sketch (224x224)             Input Photo (224x224)
-        |                                   |
-  CLIP ViT-B/32                      CLIP ViT-B/32
-  (shared weights)                   (shared weights)
-  Blocks 0-7:  FROZEN                Blocks 0-7:  FROZEN
-  Blocks 8-11: Fine-tuned            Blocks 8-11: Fine-tuned
-        |                                   |
-   768-D CLS token                   768-D CLS token
-        |                                   |
-  sketch_proj (MLP)                 photo_proj (MLP)
-  Linear(768,768) -> GELU           Linear(768,768) -> GELU
-  -> Linear(768,512)                -> Linear(768,512)
-        |                                   |
-  512-D embedding                   512-D embedding
-        |                                   |
-          L2 Normalise both embeddings
-                        |
-                 Cosine Similarity
-```
-
-**Why pseudo-siamese (not true siamese)?**
-Sketches and photos have different visual statistics. Separate projection heads
-(`sketch_proj` and `photo_proj`) allow the model to learn modality-specific mappings
-into a shared embedding space, rather than forcing both through identical transformations.
-
-**Why CLIP ViT-B/32?**
-CLIP is pre-trained on 400M+ image-text pairs including artistic, drawn, and illustrated
-images. This gives it cross-domain generalisation that a face-recognition network
-(InceptionResnetV1 / VGGFace2) lacks.
-
-**Parameter counts:**
-
-| Component         | Parameters |
-|-------------------|------------|
-| Total             | 88.9M      |
-| Trainable         | 29.8M (33.6%) |
-| Frozen (blocks 0-7) | 59.1M (66.4%) |
-
-**CLIP preprocessing:**
-- Resize to 224x224
-- Mean = [0.48145466, 0.4578275, 0.40821073]
-- Std  = [0.26862954, 0.26130258, 0.27577711]
-
----
-
-### 2.2 Earlier Architecture — PseudoSiameseNet (Baseline)
-
-Before switching to CLIP, the system used **InceptionResnetV1** pre-trained on VGGFace2:
+## How retrieval works
 
 ```
-Input (160x160) -> InceptionResnetV1 -> 512-D embedding -> Cosine Similarity
+Sketch (224x224)              Photo (224x224)
+       |                             |
+       +---- CLIP ViT-B/16 ----------+      shared encoder
+       |                             |
+  Sketch MLP head              Photo MLP head     separate heads
+       |                             |
+  512-D embedding              512-D embedding
+       |                             |
+       +----- Cosine similarity -----+
+                     |
+             Ranked photo matches
 ```
 
-- Parameters: 45.3M
-- Limitation: trained only on face photos, poor generalisation to sketch style
-- Recall@1 on CUFS: ~72-81% depending on training variant
+**Why pseudo-Siamese?** Both inputs share one CLIP encoder, but sketches and photos each have their own projection head. This lets each head adapt to its own image style.
 
----
+**Why CLIP?** It is pre-trained on a large and varied set of images, not only face photos.
 
-## 3. Training Strategy
+**Why ViT-B/16?** It splits a 224x224 image into a 14x14 grid (196 patches), which gives more detailed heatmaps than the 7x7 grid of ViT-B/32.
 
-### 3.1 Loss Function
+| Part | Parameters |
+| --- | --- |
+| Total | 87.2M |
+| Trainable | 29.9M (34.3%) |
+| Frozen | 57.3M (65.7%) |
 
-**Combined loss = Triplet Loss + Contrastive Loss (MarginRankingLoss)**
+The patch embedding layer and transformer blocks 0-7 are frozen. Blocks 8-11 and both projection heads are trained.
 
-**Triplet Loss:**
-```
-L_triplet = max(0, d(anchor, positive) - d(anchor, negative) + margin)
-```
-- Anchor:   sketch embedding
-- Positive: embedding of the matching photo
-- Negative: embedding of a different person's photo
-- Margin:   0.5
-- Mining:   hard negative mining (picks the hardest negatives in each batch)
+When searching, the sketch embedding is averaged with the embedding of its mirror image.
 
-**Contrastive Loss (MarginRankingLoss):**
-```
-L_contrastive = max(0, -y * (score_pos - score_neg) + margin)
-```
-Directly optimises the ranking — the correct match must score higher than all
-incorrect matches by at least the margin.
+## How the explanations work
 
-**Why both?**
-Triplet loss shapes the embedding space geometry. Contrastive/ranking loss directly
-optimises retrieval rank, which is the actual evaluation metric.
+Standard Grad-CAM needs the spatial feature maps of a CNN. CLIP's final output comes from a single CLS token, so at the last layer the image patches receive no useful gradient.
 
----
+LC3-GradCAM works around this:
 
-### 3.2 Training Details
+1. Compute the sketch-photo similarity and backpropagate from it.
+2. Take the gradients going **into** the last three transformer blocks, where they reach the image patches.
+3. Weight the patch features by these gradients to build a 14x14 heatmap.
+4. Blend the heatmap with the model's attention maps.
+5. Score eight facial regions.
 
-| Setting          | Value                                  |
-|------------------|----------------------------------------|
-| Backbone         | CLIP ViT-B/32 (laion2b_s34b_b79k)      |
-| Frozen blocks    | 0-7 (8 of 12 transformer blocks)       |
-| Fine-tuned       | Blocks 8-11 + both projection heads    |
-| Optimiser        | AdamW                                  |
-| Learning rate    | 5e-6                                   |
-| Weight decay     | 1e-4                                   |
-| Scheduler        | OneCycleLR (max_lr = 5e-6)             |
-| Batch size       | 16                                     |
-| Epochs           | 25 (early stopping on combined recall) |
-| Early stopping   | 0.5 x CUFS_R@1 + 0.5 x FS2K_R@1       |
-| Hardware         | NVIDIA RTX 4060 Laptop (8GB VRAM)      |
-| Training time    | ~45 minutes                            |
+**Blend used for positive and dual attribution:**
 
----
+| Signal | Weight | What it adds |
+| --- | --- | --- |
+| Grad-CAM, gated by attention | 60% | What affected the similarity score |
+| Strongest attention head | 25% | Sharp location detail |
+| Attention rollout | 15% | Context from all 12 blocks |
 
-### 3.3 Test-Time Augmentation (TTA)
+**Facial regions:** left eye, right eye, nose, mouth, left cheek, right cheek, forehead and chin. Regions are placed using MTCNN face landmarks. If no face is detected, fixed positions are used.
 
-During inference the sketch is also horizontally flipped and both embeddings are
-averaged before L2 normalisation:
+**Three modes:**
 
-```python
-emb_final = L2_norm(L2_norm(emb_original) + L2_norm(emb_flipped))
-```
+| Mode | Question it answers |
+| --- | --- |
+| Positive | Why does this photo match? |
+| Negative | What counted against this match? (Grad-CAM only) |
+| Dual | Which regions mattered in both the sketch and the photo? |
 
-This improves robustness to left/right orientation variation in forensic sketches.
+**Checking the explanations:** the app hides the two highest-scoring regions and measures how far the similarity falls. A drop above 20% is treated as support for the explanation.
 
----
+## Training
 
-### 3.4 Training Progression (Ablation)
+| Setting | Value |
+| --- | --- |
+| Backbone | CLIP ViT-B/16 (`laion2b_s34b_b88k`) |
+| Loss | Triplet loss (margin 0.5) + 0.5 x margin ranking loss (margin 1.0) |
+| Negatives | One random photo of a different person per sketch |
+| Optimizer | AdamW, weight decay 0.001 |
+| Learning rate | 5e-5 peak |
+| Schedule | 5 warm-up epochs, then cosine annealing with warm restarts |
+| Batch size | 16 |
+| Epochs | 35 (best at epoch 15) |
+| Gradient clipping | Max norm 0.5 |
 
-| Stage                        | Model              | Dataset        | Recall@1  |
-|------------------------------|--------------------|----------------|-----------|
-| Baseline                     | InceptionResnetV1  | CUFS only      | ~72%      |
-| + Hard mining + augmentation | InceptionResnetV1  | CUFS only      | ~81%      |
-| Combined training            | InceptionResnetV1  | CUFS + FS2K    | ~38%      |
-| **CLIP fine-tuning**         | **CLIP ViT-B/32**  | **CUFS + FS2K**| **98.34%**|
+The saved run started from an earlier checkpoint of the same model, with the optimizer reset. The full settings and history are in `checkpoints/vitb16_clip/`.
 
----
+## Data
 
-## 4. Datasets
+The reported model was trained on **CUFS**, which has 606 sketch-photo pairs:
 
-### 4.1 CUFS — Chinese University Face Sketch Database
+| Split | Pairs | Used for |
+| --- | --- | --- |
+| Train | 363 | Training |
+| Test | 181 | Evaluation |
+| Display | 62 | Demo app |
 
-- **Total pairs:** 606 sketch-photo pairs
-- **Sketch style:** Artist-drawn pencil sketches of real faces
-- **Split:**
+The 363 training sketches are extended with 1,089 synthetic sketches, giving 1,452 training pairs.
 
-| Split         | Pairs | Purpose              |
-|---------------|-------|----------------------|
-| Train (60%)   | 363   | Model training       |
-| Test  (30%)   | 181   | Evaluation           |
-| Display (10%) | 62    | Live demo gallery    |
+The code also supports **FS2K**, but the results above do not use it.
 
-### 4.2 FS2K
+CUFS and FS2K belong to their original authors. Please get them from the official sources and follow their terms of use.
 
-- **Total pairs:** 2,104 sketch-photo pairs
-- **Sketch styles:** 3 styles (pencil, cartoon, shadow)
-- **Used for:** Combined training to improve generalisation
-- **Train split used:** 1,452 pairs
+## Setup
 
-### 4.3 Data Preprocessing
+Python 3.10 or 3.11 is recommended. The model files are stored with [Git LFS](https://git-lfs.com), so install it first.
 
-- All images resized to 224x224 for CLIP
-- CLIP normalisation applied
-- Sketch augmentation during training: random horizontal flip,
-  brightness/contrast jitter, slight blur (simulates variation in hand-drawn style)
+**1. Clone the repository**
 
----
-
-## 5. LC3-GradCAM — Core Contribution
-
-**LC3-GradCAM = Landmark-Constrained Contrastive Cross-Modal Grad-CAM**
-
-### 5.1 Why Standard GradCAM Does Not Work Here
-
-Standard GradCAM requires spatial feature maps (B, C, H, W) from a CNN.
-It does not work on CLIP for two reasons:
-
-1. **ViT architecture:** CLIP processes images as a sequence of 49 patch tokens
-   + 1 CLS token (for 224x224 input with 32x32 patches: 7x7 = 49 patches).
-2. **CLS-token pooling:** CLIP's final representation uses only the CLS token
-   (`x[:, 0, :]`). Gradients only flow back through the CLS token position —
-   all 49 patch tokens have zero gradients in intermediate layers.
-
-**Verified experimentally:** In a 12-layer ViT with 768 hidden dims, there are
-50 x 768 = 38,400 values per layer. After backward pass, only 768 values
-(at position 0, the CLS token) are non-zero.
-
----
-
-### 5.2 Solution: Gradient x Input Saliency
-
-Instead of intermediate feature maps, gradients flow all the way back to the
-**input pixels**:
-
-```python
-photo_t.requires_grad_(True)
-photo_emb  = model.forward_photo(photo_t)
-similarity = cosine_similarity(sketch_emb, photo_emb)
-similarity.backward()
-
-# Gradient x Input saliency
-saliency = (photo_t.grad * photo_t.detach()).abs()   # (1, 3, H, W)
-cam      = saliency.max(dim=1)[0]                    # aggregate over RGB channels
-cam      = GaussianBlur(cam, kernel=15, sigma=5.0)   # smooth for cleaner maps
-cam      = (cam - cam.min()) / (cam.max() + 1e-8)    # normalise to [0, 1]
+```bash
+git lfs install
+git clone https://github.com/Deepthi2225/sketch-to-photo-retrieval.git
+cd sketch-to-photo-retrieval
+git lfs pull
 ```
 
-**Why Gradient x Input (not raw gradients)?**
-Raw gradients can highlight irrelevant pixels with sharp boundaries.
-Multiplying by the input value weights by actual pixel intensity.
-High saliency = "this pixel is both bright AND changing it would significantly
-alter the similarity score."
-
----
-
-### 5.3 Three Attribution Modes
-
-| Mode                   | Method                                          | What it shows                                                   |
-|------------------------|-------------------------------------------------|-----------------------------------------------------------------|
-| **Dual Attribution**   | Two backward passes: one for photo, one for sketch | Which sketch strokes and which photo regions are simultaneously attended to |
-| **Positive Attribution** | Backward on +similarity                        | Regions that increased the similarity score — "why it matched" |
-| **Negative Attribution** | Backward on -similarity                        | Regions that decreased similarity — "why it ranked lower"       |
-
----
-
-### 5.4 Facial Region Analysis
-
-Eight predefined facial regions are mapped onto the saliency map.
-Coordinates are defined for a 160x160 reference and scaled to the actual image size.
-
-| Region      | X range (ref 160) | Y range (ref 160) |
-|-------------|-------------------|-------------------|
-| Left eye    | 45 - 55           | 75 - 85           |
-| Right eye   | 85 - 95           | 75 - 85           |
-| Nose        | 60 - 100          | 95 - 115          |
-| Mouth       | 55 - 105          | 125 - 145         |
-| Left cheek  | 20 - 50           | 90 - 130          |
-| Right cheek | 110 - 140         | 90 - 130          |
-| Forehead    | 40 - 120          | 20 - 60           |
-| Chin        | 55 - 105          | 140 - 158         |
-
-For each region the **75th percentile** of activation is computed (not the mean).
-CLIP saliency is sparse — the mean underestimates real activation because a small
-number of pixels carry most of the gradient signal. Regions with p75 >= 0.05
-are reported.
-
----
-
-### 5.5 CAM Faithfulness Validation
-
-To prove the explanations are genuine (not post-hoc rationalisation):
-
-1. Identify the top-2 highest-activated facial regions from the photo CAM
-2. Zero out those pixel regions in the photo tensor
-3. Re-run the model and recompute the cosine similarity
-4. Report the similarity drop
-
-A drop > 20% confirms the highlighted regions genuinely drive the retrieval decision.
-In practice the system achieves 40-55% drops for correct matches.
-
-Example output:
-```
-Original similarity:  0.847
-After masking (Nose + Forehead): 0.412
-Drop: 51.4%  ->  Explanations are faithful
-```
-
----
-
-## 6. Evaluation Results
-
-**Test set: CUFS, 181 pairs**
-
-| Metric              | Score                    |
-|---------------------|--------------------------|
-| Recall@1            | 98.34% (178 / 181)       |
-| Recall@5            | 100.00%                  |
-| Recall@10           | 100.00%                  |
-| MRR                 | 0.9908                   |
-| 95% CI for Recall@1 | [96.13%, 100%]           |
-| Mean Rank           | 1.02 +/- 0.18            |
-| Median Rank         | 1                        |
-| Worst Rank          | 3                        |
-
-**Combined validation (CUFS + FS2K test sets):**
-
-| Dataset      | Recall@1 |
-|--------------|----------|
-| CUFS         | 98.34%   |
-| FS2K         | 53.49%   |
-| Combined     | 75.92%   |
-
----
-
-## 7. File Structure
-
-```
-sketch-to-photo-retrieval/
-|
-|-- app.py                    # Streamlit demo (4 tabs)
-|-- train.py                  # Training script
-|-- gallery.py                # Pre-compute photo embeddings
-|-- evaluation_metrics.py     # CMC curve, Recall@K, MRR with confidence intervals
-|-- setup_galleries.py        # One-shot gallery regeneration
-|
-|-- model.py                  # PseudoSiameseNet (InceptionResnetV1 baseline)
-|-- clip_model.py             # CLIPSiameseNet (ViT-B/32 final model)
-|-- gradcam.py                # LC3-GradCAM (all three modes + faithfulness test)
-|
-|-- checkpoints/
-|   |-- clip_combined/        # Final model checkpoint (best_model.pth)
-|   |-- baseline/             # InceptionResnetV1, triplet loss only
-|   |-- augmentations/        # + modality-aware augmentation
-|   |-- hard_mining/          # + hard negative mining
-|   `-- full_stack/           # Full training run, no CLIP
-|
-|-- data/dataset/CUFS_reorganized/
-|   |-- train/   sketches/ + photos/   (363 pairs)
-|   |-- test/    sketches/ + photos/   (181 pairs)
-|   `-- display/ sketches/ + photos/   (62 pairs)
-|
-|-- gallery_db_display.pt     # Pre-computed embeddings for demo (62 photos)
-|-- gallery_db_test.pt        # Pre-computed embeddings for evaluation (181 photos)
-`-- requirements.txt
-```
-
----
-
-## 8. Key Design Decisions
-
-| Decision                         | Reason                                                                                     |
-|----------------------------------|--------------------------------------------------------------------------------------------|
-| CLIP over InceptionResnetV1      | CLIP generalises to sketch style; VGGFace2 models only know photo faces                   |
-| Freeze blocks 0-7                | Low-level features are universal; prevents overfitting on 363 training pairs               |
-| Separate projection heads        | Sketch and photo are different domains; shared projection wastes capacity                  |
-| 60/30/10 split                   | Large test set (181 pairs) gives statistically reliable confidence intervals               |
-| Display split separate from test | Prevents data leakage — demo uses photos never seen during evaluation                      |
-| TTA (flip averaging)             | Handles left/right orientation variation in forensic sketches; ~1-2% R@1 improvement      |
-| Gradient x Input over gradients  | Raw gradients highlight any edge; multiplying by input focuses on actually-present regions |
-| p75 instead of mean for regions  | CLIP saliency is sparse; mean underestimates activation in relevant facial areas           |
-
----
-
-## 9. How to Run
-
-### Setup (any machine — Windows / Mac / Linux)
-
-> Requires **Python 3.10 or 3.11**. Check with `python --version`.
-
-**Step 1 — Create a virtual environment:**
+**2. Create and activate a virtual environment**
 
 ```bash
 python -m venv .venv
-```
 
-**Step 2 — Activate it:**
-
-```bash
 # Windows
 .venv\Scripts\activate
 
-# Mac / Linux
+# Mac or Linux
 source .venv/bin/activate
 ```
 
-**Step 3 — Install PyTorch** (choose based on your GPU):
+**3. Install PyTorch** (choose one)
 
 ```bash
-# GPU with CUDA 12.4
+# NVIDIA GPU
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 
-# GPU with CUDA 11.8
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
-
-# CPU only (slower, but works everywhere)
+# CPU only
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 ```
 
-> Not sure which CUDA version you have? Run `nvidia-smi` in your terminal.  
-> No NVIDIA GPU? Use the CPU option.
-
-**Step 4 — Install remaining dependencies:**
+**4. Install the other packages**
 
 ```bash
 pip install -r requirements.txt
 ```
 
-**Step 5 — Regenerate gallery embeddings** (once, takes ~30 seconds):
+**5. Build the photo galleries** (once, or whenever the model changes)
 
 ```bash
 python setup_galleries.py
 ```
 
-**Step 6 — Launch the app:**
+**6. Start the app**
 
 ```bash
 streamlit run app.py
 ```
 
-Open your browser at **http://localhost:8501**
-
----
+Then open http://localhost:8501.
 
 ### Other commands
 
 ```bash
-# Run full evaluation on CUFS test set (181 pairs)
+# Evaluate on the CUFS test set
 python evaluation_metrics.py
 
-# Train from scratch
-python train.py \
-    --experiment_name my_run \
-    --model clip \
-    --epochs 35 \
-    --lr 5e-5 \
-    --batch_size 16
-
-# Regenerate gallery for a specific split
-python gallery.py --split display
+# Train a new model
+python train.py --experiment_name my_run --model clip --epochs 35
 ```
 
+## Project structure
+
+```
+sketch-to-photo-retrieval/
+|-- app.py                  Streamlit demo
+|-- clip_model.py           CLIP ViT-B/16 retrieval model
+|-- gradcam.py              LC3-GradCAM and the masking check
+|-- train.py                Training
+|-- evaluation_metrics.py   Recall@K, MRR and confidence intervals
+|-- gallery.py              Builds photo embeddings
+|-- setup_galleries.py      Builds the test and display galleries
+|-- dataset.py              Loads sketch-photo pairs
+|-- model.py                Earlier InceptionResnetV1 model
+|-- baseline_model.py       Fully shared Siamese baseline
+|-- reorganize_dataset.py   Prepares the CUFS splits
+|-- prepare_fs2k.py         Prepares FS2K
+|-- checkpoints/            Trained model, settings and history
+|-- data/                   Datasets
+`-- requirements.txt
+```
+
+## Limitations and next steps
+
+- **Model selection:** the best checkpoint was chosen using the test set, so the reported score may be slightly optimistic. A separate validation set is needed.
+- **Ranking loss:** the two distances passed to the margin ranking loss in `train.py` are in the wrong order, so it works against the triplet loss. The next step is to fix this, retrain and compare.
+- **Dataset:** CUFS sketches are drawn closely from photos. Real forensic sketches are drawn from memory and are harder to match.
+- **Use:** this is a student research project. It must not be used to identify real suspects.
+
 ---
 
-## 10. Summary Statement
-
-*"We propose LC3-GradCAM (Landmark-Constrained Contrastive Cross-Modal Grad-CAM),
-an explainable cross-modal retrieval framework for forensic sketch-to-photo face matching.
-The system fine-tunes a CLIP ViT-B/32 backbone with separate modality projection heads,
-trained using combined triplet and contrastive ranking losses on the CUFS and FS2K datasets.
-On the CUFS test set (181 pairs), the system achieves Recall@1 = 98.34%, Recall@5 = 100%,
-and MRR = 0.9908. Explainability is provided by a novel Gradient x Input saliency method
-that bypasses the CLS-token pooling limitation of Vision Transformers, producing
-per-facial-region attribution maps that identify which features (nose, eyes, jaw, forehead)
-drove each retrieval decision, validated through a CAM masking faithfulness test."*
-
----
-
-*Project by Deepthi — Sem 6, XAI Course*
+Project by Deepthi M, Semester 6, Explainable AI course.
