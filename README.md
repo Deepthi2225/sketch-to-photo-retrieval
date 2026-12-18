@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logo-dark.svg">
-    <img src="logo-light.svg" width="720" alt="Sketchy Evidence: explainable forensic sketch-to-photo retrieval">
-  </picture>
+  <img src="logo.svg" width="760" alt="Sketchy Evidence: explainable forensic sketch-to-photo retrieval">
 </p>
 
 <p align="center"><i>A sketch goes in. Evidence comes out.</i></p>
